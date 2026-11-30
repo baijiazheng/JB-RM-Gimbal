@@ -37,27 +37,31 @@ int main (void){
     {
         printf("\n> ");
 
-        scanf ("%s",cmd_buf);
-        if (cmd_buf[0] == 'q'){
-            printf("退出\n");
-            break;
-        }
-        else if(cmd_buf[0] == 'r'){
-            ema_reset(&st);
-            seq = 0;
-            printf("已清零\n");
-        }
-        else if (cmd_buf[0] == 'a'){
-            printf("输入新的alpha：");
-            scanf("%f",&alpha);
-            printf ("alpha更新为：%f\n",alpha);
-        }
-        else {
-            if (sscanf(cmd_buf,"%f",&sample)==1){
-                seq ++;
-                float y = ema_update(&st,sample,alpha);
-                printf("序号:%d 原始:%.2f 滤波：%.2f",seq,sample,y);
+        if (scanf ("%31s",cmd_buf) == 1){
+            if (cmd_buf[0] == 'q'){
+                printf("退出\n");
+                break;
             }
+            else if(cmd_buf[0] == 'r'){
+                ema_reset(&st);
+                seq = 0;
+                printf("已清零\n");
+            }
+            else if (cmd_buf[0] == 'a'){
+                printf("输入新的alpha：");
+                scanf("%f",&alpha);
+                printf ("alpha更新为：%f\n",alpha);
+            }
+            else {
+                if (sscanf(cmd_buf,"%f",&sample)==1){
+                    seq ++;
+                    float y = ema_update(&st,sample,alpha);
+                    printf("序号:%d 原始:%.2f 滤波：%.2f",seq,sample,y);
+                }
+            }
+        }
+        else{
+            break;
         }
     }
     return 0;
