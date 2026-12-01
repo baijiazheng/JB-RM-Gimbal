@@ -23,7 +23,7 @@
 #include "gpio.h"
 #include <string.h>
 #include <stdint.h>
-
+#include <stdio.h>
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
@@ -42,6 +42,7 @@
 #define KD_PITCH      -4.0f
 #define OFFSET_YAW   0       /* 中位校准偏移 */
 #define OFFSET_PITCH 0
+#define ALPHA        0.25f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -52,6 +53,7 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
+// ===============接收信号变量==============
 uint8_t  rx_byte;
 uint8_t  rx_buf[32];
 uint8_t  rx_idx = 0;
@@ -59,7 +61,15 @@ volatile float g_yaw    = 0.0f;
 volatile float g_pitch  = 0.0f;
 volatile float g_dist   = 0.0f;
 volatile uint8_t g_fire = 0;
+// ================EMA结构体=================
+// EMA的结构体
+typedef struct{
+  float last_out;
+  uint8_t is_init;
+}EmaState;
 
+static EmaState st_pitch;
+static EmaState st_yaw;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -70,6 +80,23 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+// ======================EMA函数=======================
+float ema_update(EmaState *state,float sample,float alpha){
+  if (!state->is_init){
+    state->last_out = sample;
+    state->is_init = 1;
+  }
+  else{
+    state->last_out = alpha * sample + (1.0f - alpha) * state->last_out;
+  }
+  return state->last_out;
+}
+void ema_reset(EmaState *state){
+  state->is_init = 0;
+  state->last_out = 0.0f;
+}
+
+// ========================UART1调整串口输出====================
 #include <stdio.h>
 int __io_putchar(int ch)
 {
@@ -82,11 +109,15 @@ int _write(int fd, char *ptr, int len)
     HAL_UART_Transmit(&huart1, (uint8_t *)ptr, len, HAL_MAX_DELAY);
     return len;
 }
+
+// =======================INIT======================
 static void app_start(void){
   HAL_UART_Receive_IT(&huart1,&rx_byte,1);    /* UART1 */
   HAL_Delay(600);
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);   /* yaw */
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);   /* pitch */
+  ema_reset (&st_pitch);
+  ema_reset (&st_yaw);
 }
 /* USER CODE END 0 */
 
@@ -132,32 +163,39 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    // 记录上一次
     static float last_yaw = 0.0f;
     static float last_pitch = 0.0f;
     static uint32_t last_print = 0;
-
-    float err_yaw = g_yaw;
+    //==================计算====================
+    //计算：给Yaw、Pitch上EMA,先滤波使其目标先保持平稳
+    float g_yaw_ema = ema_update(&st_yaw,g_yaw,ALPHA);
+    float g_pitch_ema = ema_update(&st_pitch,g_pitch,ALPHA);
+    //计算：PD控制，调节舵机转动量，使舵机转动平稳匀速
+    // yaw
+    float err_yaw = g_yaw_ema;
     float d_err_yaw = err_yaw - last_yaw;
     last_yaw = err_yaw;
-
-    float err_pitch = g_pitch;
-    float d_err_pitch = err_pitch - last_pitch;
-    last_pitch = err_pitch;
-    if (HAL_GetTick() - last_print > 500) {      // 每 500ms 打印一次
-      last_print = HAL_GetTick();
-      printf("yaw=%.2f pitch=%.2f dist=%.3f fire=%d\r\n",g_yaw, g_pitch, g_dist, g_fire);
-      HAL_GPIO_TogglePin(GPIOC,GPIO_PIN_13);
-    }
-    // ② Yaw 控制（270° 舵机，PA0）
     int32_t p_yaw = 1500 + (int32_t)(KP_YAW * err_yaw + KD_YAW * d_err_yaw);
     if (p_yaw < 500)  p_yaw = 500;
     if (p_yaw > 2500) p_yaw = 2500;
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, p_yaw);
-
-    // ③ Pitch 控制（180° 舵机，PA1）
+    // pitch
+    float err_pitch = g_pitch_ema;
+    float d_err_pitch = err_pitch - last_pitch;
+    last_pitch = err_pitch;
     int32_t p_pitch = 1500 + (int32_t)(KP_PITCH * err_pitch + KD_PITCH * d_err_pitch);
     if (p_pitch < 500)  p_pitch = 500;
     if (p_pitch > 2500) p_pitch = 2500;
+
+    //====================输出======================
+    //非阻塞闪烁提示进度
+    if (HAL_GetTick() - last_print > 500) {      // 每 500ms 打印一次
+      last_print = HAL_GetTick();
+      // printf("yaw=%.2f pitch=%.2f dist=%.3f fire=%d\r\n",g_yaw, g_pitch, g_dist, g_fire);
+      HAL_GPIO_TogglePin(GPIOC,GPIO_PIN_13);
+    }
+    //最终驱动
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, p_yaw);
     __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, p_pitch);
   }
   /* USER CODE END 3 */
