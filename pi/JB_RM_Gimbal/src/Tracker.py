@@ -217,6 +217,7 @@ while True:
     lights = find_lights(binary)
     armors = match_lights(lights)
     poses = solve_armor_pose(armors,K,dist)
+    
     if armors:
         stable = min(stable + 1, STABLE_N)
     else:
