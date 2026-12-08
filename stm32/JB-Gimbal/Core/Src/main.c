@@ -37,11 +37,11 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define KP_YAW       -11.0f   /* 满量程 = 11.11（每度 11.11us）*/
 #define DEADZONE      1.5f    /* ±1.5° 死区 */
-#define KD_YAW        -1.5f   /* D/P ≈ 0.14 */
-#define KP_PITCH     -6.0f
-#define KD_PITCH      -4.0f
+#define KP_YAW       -2.0f   /* 满量程 = 11.11（每度 11.11us）*/
+#define KD_YAW        -0.5f   /* D/P ≈ 0.14 */
+#define KP_PITCH     -3.0f
+#define KD_PITCH      -0.5f
 #define OFFSET_YAW   0       /* 中位校准偏移 */
 #define OFFSET_PITCH 0
 #define ALPHA        0.25f
@@ -178,23 +178,21 @@ int main(void)
     float err_yaw = g_yaw_ema;
     float d_err_yaw = err_yaw - last_yaw;
     last_yaw = err_yaw;
-    static int32_t keep_yaw = 1500;
+    static float p_yaw = 1500.0f;
     if (fabsf(err_yaw) > DEADZONE) {
-      int32_t p_yaw = 1500 + (int32_t)(KP_YAW * err_yaw + KD_YAW * d_err_yaw);
+      p_yaw += (KP_YAW * err_yaw + KD_YAW * d_err_yaw);
       if (p_yaw < 500)  p_yaw = 500;
       if (p_yaw > 2500) p_yaw = 2500;
-      keep_yaw = p_yaw;
     }
     // pitch
     float err_pitch = g_pitch_ema;
     float d_err_pitch = err_pitch - last_pitch;
     last_pitch = err_pitch;
-    static int32_t keep_pitch = 1500;
+    static float p_pitch = 1500.0f;
     if (fabsf(err_pitch) > DEADZONE){
-      int32_t p_pitch = 1500 + (int32_t)(KP_PITCH * err_pitch + KD_PITCH * d_err_pitch);
+      p_pitch += (KP_PITCH * err_pitch + KD_PITCH * d_err_pitch);
       if (p_pitch < 500)  p_pitch = 500;
       if (p_pitch > 2500) p_pitch = 2500;
-      keep_pitch = p_pitch;
     }
     //====================输出======================
     //非阻塞闪烁提示进度
@@ -204,8 +202,8 @@ int main(void)
       HAL_GPIO_TogglePin(GPIOC,GPIO_PIN_13);
     }
     //最终驱动
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, keep_yaw);
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, keep_pitch);
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, (int32_t)p_yaw);
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, (int32_t)p_pitch);
   }
   /* USER CODE END 3 */
 }
