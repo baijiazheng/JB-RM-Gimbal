@@ -21,10 +21,13 @@
 #include "tim.h"
 #include "usart.h"
 #include "gpio.h"
+#include "gimbal.h"
+#include "config.h"
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
 #include <stdio.h>
+
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
@@ -37,14 +40,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEADZONE      0.0f    /* ±1.5° 死区 */
-#define KP_YAW       -0.25f   /* 满量程 = 11.11（每度 11.11us）*/
-#define KD_YAW        -0.0f   /* D/P ≈ 0.14 */
-#define KP_PITCH     -0.0f
-#define KD_PITCH      -0.0f
-#define OFFSET_YAW   0       /* 中位校准偏移 */
-#define OFFSET_PITCH 0
-#define ALPHA        0.91f
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -65,15 +61,7 @@ volatile float get_dist   = 0.0f;
 volatile uint8_t get_fire = 0;
 volatile uint8_t get_status = 0;
 volatile uint32_t last_rx_tick = 0;
-// ================EMA结构体=================
-// EMA的结构体
-typedef struct{
-  float last_out;
-  uint8_t is_init;
-}EmaState;
 
-static EmaState state_pitch;
-static EmaState state_yaw;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -84,22 +72,6 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-// ======================EMA函数=======================
-float ema_update(EmaState *state,float sample,float alpha){
-  if (!state->is_init){
-    state->last_out = sample;
-    state->is_init = 1;
-  }
-  else{
-    state->last_out = alpha * sample + (1.0f - alpha) * state->last_out;
-  }
-  return state->last_out;
-}
-void ema_reset(EmaState *state){
-  state->is_init = 0;
-  state->last_out = 0.0f;
-}
-
 // ========================UART1调整串口输出====================
 #include <stdio.h>
 int __io_putchar(int ch)
@@ -120,8 +92,8 @@ static void app_start(void){
   HAL_Delay(600);
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);   /* yaw */
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);   /* pitch */
-  ema_reset (&state_pitch);
-  ema_reset (&state_yaw);
+  gimbal_init(&g_gs);
+  gimbal_set_mode(GIMBAL_MODE);
 }
 /* USER CODE END 0 */
 
@@ -167,62 +139,16 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    // 数据流动顺序：
-    // 中断get_获得原始数据 -> 从state里面提取出来last_out -> 参与EMA滤波获取get_ _ema
-    // -> 算PID的时候用get_ _ema-last_out的d_err -> 更新现在的姿态pose_ 最后驱动用
-
     // 记录
-    static float last_out_yaw = 0.0f;
-    static float last_out_pitch = 0.0f;
-    static uint32_t last_showout = 0;
     uint8_t link_ok = (HAL_GetTick() - last_rx_tick) < 200;   // 200ms 内有帧
-    static float pose_yaw = 1500.0f;    
-    static float pose_pitch = 1500.0f;
-
-    if (link_ok && get_status==1){
-      //==================计算====================
-      //计算：给Yaw、Pitch上EMA,先滤波使其目标先保持平稳
-      last_out_yaw = state_yaw.last_out;
-      last_out_pitch = state_pitch.last_out;    
-      float get_yaw_ema = ema_update(&state_yaw,get_yaw,ALPHA);
-      float get_pitch_ema = ema_update(&state_pitch,get_pitch,ALPHA);
-      //计算：PD控制，调节舵机转动量，使舵机转动平稳匀速
-      // yaw
-      float d_err_yaw = get_yaw_ema - last_out_yaw;
-      if (fabsf(d_err_yaw) > DEADZONE) {
-        pose_yaw += (KP_YAW * get_yaw_ema + KD_YAW * d_err_yaw);
-        if (pose_yaw < 500)  pose_yaw = 500;
-        if (pose_yaw > 2500) pose_yaw = 2500;
-      }
-      // pitch
-      float d_err_pitch = get_pitch_ema - last_out_pitch;
-      if (fabsf(d_err_pitch) > DEADZONE){
-        pose_pitch += (KP_PITCH * get_pitch_ema + KD_PITCH * d_err_pitch);
-        if (pose_pitch < 500)  pose_pitch = 500;
-        if (pose_pitch > 2500) pose_pitch = 2500;
-      }
-      //====================输出======================
-      //非阻塞闪烁提示进度
-      if (HAL_GetTick() - last_showout > 500) {      // 每 500ms 打印一次
-        last_showout = HAL_GetTick();
-        // printf("yaw=%.2f pitch=%.2f dist=%.3f fire=%d\r\n",g_yaw, g_pitch, g_dist, g_fire);
-        HAL_GPIO_TogglePin(GPIOC,GPIO_PIN_13);
-      }
-      //最终驱动
-      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, (int32_t)pose_yaw);
-      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, (int32_t)pose_pitch);
-    }  
-    else {
-      //非阻塞快速闪烁提示未收到帧
-      if (HAL_GetTick() - last_showout > 50) {      // 每 50ms 打印一次
-        last_showout = HAL_GetTick();
-        HAL_GPIO_TogglePin(GPIOC,GPIO_PIN_13);
-      }
-      //缓慢移动回中位
-      pose_yaw   += (1500.0f - pose_yaw)   * 0.02f;
-      pose_pitch += (1500.0f - pose_pitch) * 0.02f;
-      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, (int32_t)pose_yaw);
-      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, (int32_t)pose_pitch);
+    gimbal_update(&g_gs,get_yaw,get_pitch,link_ok && get_status == 1);
+    //====================输出======================
+    //非阻塞闪烁提示进度
+    static uint32_t last_showout = 0;
+    if (HAL_GetTick() - last_showout > 500) {      // 每 500ms 打印一次
+      last_showout = HAL_GetTick();
+      // printf("yaw=%.2f pitch=%.2f dist=%.3f fire=%d\r\n",g_yaw, g_pitch, g_dist, g_fire);
+      HAL_GPIO_TogglePin(GPIOC,GPIO_PIN_13);
     }
   }
 
