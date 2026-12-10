@@ -37,14 +37,14 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEADZONE      1.5f    /* ±1.5° 死区 */
-#define KP_YAW       -2.0f   /* 满量程 = 11.11（每度 11.11us）*/
-#define KD_YAW        -0.5f   /* D/P ≈ 0.14 */
-#define KP_PITCH     -3.0f
-#define KD_PITCH      -0.5f
+#define DEADZONE      0.0f    /* ±1.5° 死区 */
+#define KP_YAW       -0.25f   /* 满量程 = 11.11（每度 11.11us）*/
+#define KD_YAW        -0.0f   /* D/P ≈ 0.14 */
+#define KP_PITCH     -0.0f
+#define KD_PITCH      -0.0f
 #define OFFSET_YAW   0       /* 中位校准偏移 */
 #define OFFSET_PITCH 0
-#define ALPHA        0.25f
+#define ALPHA        0.91f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -59,10 +59,12 @@
 uint8_t  rx_byte;
 uint8_t  rx_buf[32];
 uint8_t  rx_idx = 0;
-volatile float g_yaw    = 0.0f;
-volatile float g_pitch  = 0.0f;
-volatile float g_dist   = 0.0f;
-volatile uint8_t g_fire = 0;
+volatile float get_yaw    = 0.0f;
+volatile float get_pitch  = 0.0f;
+volatile float get_dist   = 0.0f;
+volatile uint8_t get_fire = 0;
+volatile uint8_t get_status = 0;
+volatile uint32_t last_rx_tick = 0;
 // ================EMA结构体=================
 // EMA的结构体
 typedef struct{
@@ -70,8 +72,8 @@ typedef struct{
   uint8_t is_init;
 }EmaState;
 
-static EmaState st_pitch;
-static EmaState st_yaw;
+static EmaState state_pitch;
+static EmaState state_yaw;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -118,8 +120,8 @@ static void app_start(void){
   HAL_Delay(600);
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);   /* yaw */
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);   /* pitch */
-  ema_reset (&st_pitch);
-  ema_reset (&st_yaw);
+  ema_reset (&state_pitch);
+  ema_reset (&state_yaw);
 }
 /* USER CODE END 0 */
 
@@ -165,46 +167,65 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    // 记录上一次
-    static float last_yaw = 0.0f;
-    static float last_pitch = 0.0f;
-    static uint32_t last_print = 0;
-    //==================计算====================
-    //计算：给Yaw、Pitch上EMA,先滤波使其目标先保持平稳
-    float g_yaw_ema = ema_update(&st_yaw,g_yaw,ALPHA);
-    float g_pitch_ema = ema_update(&st_pitch,g_pitch,ALPHA);
-    //计算：PD控制，调节舵机转动量，使舵机转动平稳匀速
-    // yaw
-    float err_yaw = g_yaw_ema;
-    float d_err_yaw = err_yaw - last_yaw;
-    last_yaw = err_yaw;
-    static float p_yaw = 1500.0f;
-    if (fabsf(err_yaw) > DEADZONE) {
-      p_yaw += (KP_YAW * err_yaw + KD_YAW * d_err_yaw);
-      if (p_yaw < 500)  p_yaw = 500;
-      if (p_yaw > 2500) p_yaw = 2500;
+    // 数据流动顺序：
+    // 中断get_获得原始数据 -> 从state里面提取出来last_out -> 参与EMA滤波获取get_ _ema
+    // -> 算PID的时候用get_ _ema-last_out的d_err -> 更新现在的姿态pose_ 最后驱动用
+
+    // 记录
+    static float last_out_yaw = 0.0f;
+    static float last_out_pitch = 0.0f;
+    static uint32_t last_showout = 0;
+    uint8_t link_ok = (HAL_GetTick() - last_rx_tick) < 200;   // 200ms 内有帧
+    static float pose_yaw = 1500.0f;    
+    static float pose_pitch = 1500.0f;
+
+    if (link_ok && get_status==1){
+      //==================计算====================
+      //计算：给Yaw、Pitch上EMA,先滤波使其目标先保持平稳
+      last_out_yaw = state_yaw.last_out;
+      last_out_pitch = state_pitch.last_out;    
+      float get_yaw_ema = ema_update(&state_yaw,get_yaw,ALPHA);
+      float get_pitch_ema = ema_update(&state_pitch,get_pitch,ALPHA);
+      //计算：PD控制，调节舵机转动量，使舵机转动平稳匀速
+      // yaw
+      float d_err_yaw = get_yaw_ema - last_out_yaw;
+      if (fabsf(d_err_yaw) > DEADZONE) {
+        pose_yaw += (KP_YAW * get_yaw_ema + KD_YAW * d_err_yaw);
+        if (pose_yaw < 500)  pose_yaw = 500;
+        if (pose_yaw > 2500) pose_yaw = 2500;
+      }
+      // pitch
+      float d_err_pitch = get_pitch_ema - last_out_pitch;
+      if (fabsf(d_err_pitch) > DEADZONE){
+        pose_pitch += (KP_PITCH * get_pitch_ema + KD_PITCH * d_err_pitch);
+        if (pose_pitch < 500)  pose_pitch = 500;
+        if (pose_pitch > 2500) pose_pitch = 2500;
+      }
+      //====================输出======================
+      //非阻塞闪烁提示进度
+      if (HAL_GetTick() - last_showout > 500) {      // 每 500ms 打印一次
+        last_showout = HAL_GetTick();
+        // printf("yaw=%.2f pitch=%.2f dist=%.3f fire=%d\r\n",g_yaw, g_pitch, g_dist, g_fire);
+        HAL_GPIO_TogglePin(GPIOC,GPIO_PIN_13);
+      }
+      //最终驱动
+      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, (int32_t)pose_yaw);
+      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, (int32_t)pose_pitch);
+    }  
+    else {
+      //非阻塞快速闪烁提示未收到帧
+      if (HAL_GetTick() - last_showout > 50) {      // 每 50ms 打印一次
+        last_showout = HAL_GetTick();
+        HAL_GPIO_TogglePin(GPIOC,GPIO_PIN_13);
+      }
+      //缓慢移动回中位
+      pose_yaw   += (1500.0f - pose_yaw)   * 0.02f;
+      pose_pitch += (1500.0f - pose_pitch) * 0.02f;
+      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, (int32_t)pose_yaw);
+      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, (int32_t)pose_pitch);
     }
-    // pitch
-    float err_pitch = g_pitch_ema;
-    float d_err_pitch = err_pitch - last_pitch;
-    last_pitch = err_pitch;
-    static float p_pitch = 1500.0f;
-    if (fabsf(err_pitch) > DEADZONE){
-      p_pitch += (KP_PITCH * err_pitch + KD_PITCH * d_err_pitch);
-      if (p_pitch < 500)  p_pitch = 500;
-      if (p_pitch > 2500) p_pitch = 2500;
-    }
-    //====================输出======================
-    //非阻塞闪烁提示进度
-    if (HAL_GetTick() - last_print > 500) {      // 每 500ms 打印一次
-      last_print = HAL_GetTick();
-      // printf("yaw=%.2f pitch=%.2f dist=%.3f fire=%d\r\n",g_yaw, g_pitch, g_dist, g_fire);
-      HAL_GPIO_TogglePin(GPIOC,GPIO_PIN_13);
-    }
-    //最终驱动
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, (int32_t)p_yaw);
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, (int32_t)p_pitch);
   }
+
   /* USER CODE END 3 */
 }
 
@@ -252,8 +273,11 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance != USART1) return;
   // HAL_UART_Transmit(&huart1,&rx_byte,1,10);
-  rx_buf[rx_idx++] = rx_byte;
 
+  // 接收到帧
+  last_rx_tick = HAL_GetTick();
+
+  rx_buf[rx_idx++] = rx_byte;
   if (rx_idx >= 2 && rx_buf[rx_idx-2] == 0xAA && rx_buf[rx_idx-1] == 0x55) {
     rx_idx = 2;                              // 帧头对齐
   } 
@@ -266,10 +290,11 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
         memcpy(&yaw,   &rx_buf[2],  4);
         memcpy(&pitch, &rx_buf[6],  4);
         memcpy(&dist,  &rx_buf[10], 4);
-        g_yaw   = yaw;
-        g_pitch = pitch;
-        g_dist  = dist;
-        g_fire  = rx_buf[14];
+        get_yaw   = yaw;
+        get_pitch = pitch;
+        get_dist  = dist;
+        get_fire  = rx_buf[14];
+        get_status = rx_buf[15];
       }
     }
     rx_idx = 0;
