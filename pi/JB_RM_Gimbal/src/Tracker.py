@@ -199,7 +199,12 @@ debug = False
 stable = 0
 STABLE_N = 3
 
+# ═══ 真实帧率统计（2026-12-11 加）═══
+_fps_t0 = time.perf_counter()
+_fps_cnt = 0
+
 while True:
+    _fps_cnt += 1
     #初始化
     ok,frame = cap.read()
     if not ok:
@@ -217,7 +222,6 @@ while True:
     lights = find_lights(binary)
     armors = match_lights(lights)
     poses = solve_armor_pose(armors,K,dist)
-    
     if armors:
         stable = min(stable + 1, STABLE_N)
     else:
@@ -253,6 +257,13 @@ while True:
         _yaw = _pitch = _dist = 0.0
         _fire, _status = 0, 0                      # ★ 无目标也要发
     _payload = struct.pack('<fffBB', _yaw, _pitch, _dist, _fire, _status)
+
+    # ═══ 真实帧率统计：每 30 帧打印一次 ═══
+    if _fps_cnt % 30 == 0:
+        _elapsed = time.perf_counter() - _fps_t0
+        _real_fps = 30.0 / _elapsed if _elapsed > 0 else 0
+        print(f"[FPS] 真实帧率 {_real_fps:.1f} fps  每帧 {_elapsed/30*1000:.1f} ms")
+        _fps_t0 = time.perf_counter()
     _ck = sum(_payload) & 0xFF
     ob = b'\xAA\x55' + _payload + bytes([_ck, 0x0D])
 
